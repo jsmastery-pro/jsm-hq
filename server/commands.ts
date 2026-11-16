@@ -90,7 +90,7 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
       const used = new Set(team().map((a) => a.color));
       const color = agentPalette.find((c) => !used.has(c)) ?? agentPalette[team().length % agentPalette.length];
       const agent = newAgent(id, name, str(input.role, 40).trim() || "Developer", color, false);
-      agent.cli = input.cli === "codex" ? "codex" : "claude";
+      agent.cli = input.cli === "codex" ? "codex" : input.cli === "antigravity" ? "antigravity" : "claude";
       agent.model = str(input.model, 60).trim();
       agent.mode = input.mode === "local" ? "local" : "sandbox";
       const lead = team().find((a) => a.isLead);
@@ -101,7 +101,7 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
       hub.configChanged();
       hub.emit({ type: "agent.updated", agent: structuredClone(status) });
       hub.activity("config", null, `Added ${agent.name} (${agent.role}). Press Start to launch their session.`);
-      if (agent.cli === "codex") void sessions.recheckSetup();
+      if (agent.cli === "codex" || agent.cli === "antigravity") void sessions.recheckSetup();
     },
 
     updateAgent: (id, patch) => {
@@ -111,7 +111,7 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
       const before = `${agent.cli}/${agent.mode}`;
       for (const k of ["name", "role", "model", "color", "roleMd"] as const) if (typeof p[k] === "string") agent[k] = str(p[k], 8000);
       if (p.mode === "sandbox" || p.mode === "local") agent.mode = p.mode;
-      if ((p.cli === "claude" || p.cli === "codex") && p.cli !== agent.cli) {
+      if ((p.cli === "claude" || p.cli === "codex" || p.cli === "antigravity") && p.cli !== agent.cli) {
         agent.cli = p.cli;
         // Model names don't carry over between CLIs.
         if (typeof p.model !== "string") agent.model = "";
@@ -251,7 +251,7 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
     completeWelcome: async (raw) => {
       if (!hub.snap.welcome) return;
       const input = (raw ?? {}) as Partial<WelcomeInput>;
-      const cli = (c: unknown): AgentCli => (c === "codex" ? "codex" : "claude");
+      const cli = (c: unknown): AgentCli => (c === "codex" ? "codex" : c === "antigravity" ? "antigravity" : "claude");
       const used = new Set<string>();
       const make = (name: string, role: string, agentCli: AgentCli, isLead: boolean): AgentConfig => {
         const clean = str(name, 40).trim() || (isLead ? "Lead" : "Agent");
