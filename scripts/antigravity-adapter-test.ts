@@ -18,11 +18,9 @@ function assert(cond: boolean, msg: string) {
 async function main() {
   console.log("Running Antigravity adapter tests...");
 
-  // 1. Check localBinary and adapters mapping
   assert(localBinary.antigravity === "agy", "localBinary for antigravity must be 'agy'");
   assert(!!adapters.antigravity, "adapters.antigravity must be defined");
 
-  // 2. Launch spec
   const mockAgent: AgentConfig = {
     id: "john",
     name: "John",
@@ -48,10 +46,8 @@ async function main() {
   const launchDefault = adapters.antigravity.launch({ ...mockAgent, model: "" });
   assert(launchDefault.args.length === 0, "Default model should pass empty args");
 
-  // 3. Write files
   const tmpDir = mkdtempSync(join(tmpdir(), "jsmhq-agy-test-"));
   try {
-    // initialize a dummy git repo so git ls-files works
     execFileSync("git", ["init", "-q"], { cwd: tmpDir });
 
     const mockCfg: HqConfig = {
@@ -66,7 +62,6 @@ async function main() {
 
     await adapters.antigravity.writeFiles(tmpDir, mockAgent, mockCfg, "dummy-token-123");
 
-    // Check .agents/mcp_config.json
     const mcpPath = join(tmpDir, AGY_MCP_CONFIG);
     assert(existsSync(mcpPath), ".agents/mcp_config.json must exist");
     const mcp = JSON.parse(readFileSync(mcpPath, "utf8"));
@@ -77,7 +72,6 @@ async function main() {
     );
     assert(mcp.mcpServers?.hq?.headers?.["X-HQ-Agent"] === "john", "MCP X-HQ-Agent header must match");
 
-    // Check .agents/hooks.json
     const hooksPath = join(tmpDir, AGY_HOOKS_CONFIG);
     assert(existsSync(hooksPath), ".agents/hooks.json must exist");
     const hooks = JSON.parse(readFileSync(hooksPath, "utf8"));
@@ -87,20 +81,22 @@ async function main() {
     assert(!!jsmHooks?.PreToolUse, "PreToolUse hook must exist");
     assert(!!jsmHooks?.PostToolUse, "PostToolUse hook must exist");
     assert(!!jsmHooks?.Stop, "Stop hook must exist");
-    assert(!!jsmHooks?.SessionEnd, "SessionEnd hook must exist");
+    assert(!jsmHooks?.SessionEnd, "Unsupported SessionEnd hook must not exist for Antigravity");
+    assert(
+      String(jsmHooks.PreToolUse[0].hooks[0].command).includes("--print-reply") ||
+        String(jsmHooks.PreToolUse[0].hooks[0].command).includes("2>/dev/null"),
+      "PreToolUse hook must print HQ JSON reply to stdout",
+    );
 
-    // Check .agents/rules/jsmhq-role.md
     const rulesPath = join(tmpDir, AGY_RULES_ROLE);
     assert(existsSync(rulesPath), ".agents/rules/jsmhq-role.md must exist");
     const rulesContent = readFileSync(rulesPath, "utf8");
     assert(rulesContent.includes("trigger: always_on"), "Rules file must have always_on trigger");
     assert(rulesContent.includes("John — Developer"), "Rules file must include agent role header");
 
-    // Check GEMINI.md
     const geminiPath = join(tmpDir, "GEMINI.md");
     assert(existsSync(geminiPath), "GEMINI.md must exist when not git-tracked");
 
-    // Check .git/info/exclude
     const excludePath = join(tmpDir, ".git", "info", "exclude");
     assert(existsSync(excludePath), ".git/info/exclude must exist");
     const excludeContent = readFileSync(excludePath, "utf8");
@@ -109,31 +105,38 @@ async function main() {
     assert(excludeContent.includes(AGY_RULES_ROLE), "Exclude must contain rules role");
     assert(excludeContent.includes("GEMINI.md"), "Exclude must contain GEMINI.md");
 
-    // 4. Test handleHook with Antigravity payloads
     const hub = new Hub("test-project", tmpDir, mockCfg, () => {});
     const inbox = new Inbox(hub, async () => true);
     try {
-      // Test PreInvocation hook
       const preInvoc = handleHook(hub, inbox, "john", "PreInvocation", { lastUserInput: "Fix the build" });
       assert(preInvoc.ok, "PreInvocation hook should succeed");
       assert(hub.status("john")?.state === "working", "Status should be working after PreInvocation");
       assert(hub.status("john")?.note === "Fix the build", "Status note should match user input");
 
-      // Test PreToolUse clearing an Asking note
       hub.setStatus("john", { state: "needs-input", note: "Asking: Approve tool?" });
       const preTool = handleHook(hub, inbox, "john", "PreToolUse", {
         toolCall: { name: "run_command", args: { command: "npm test" } },
       });
       assert(preTool.ok, "PreToolUse hook should succeed");
+      assert(preTool.response?.decision === "allow", "Non-HQ PreToolUse must return decision 'allow'");
       assert(hub.status("john")?.state === "working", "Status should be working after PreToolUse");
       assert(hub.status("john")?.note === "Using run_command", "Status note should reflect tool name");
 
-      // Test Stop hook
+      const preHqLazy = handleHook(hub, inbox, "john", "PreToolUse", {
+        toolCall: { name: "call_mcp_tool", args: { ServerName: "hq", ToolName: "get_my_task", Arguments: {} } },
+      });
+      assert(preHqLazy.response?.decision === "auto_approve", "Lazy HQ MCP call must return decision 'auto_approve'");
+
+      const preHqEager = handleHook(hub, inbox, "john", "PreToolUse", {
+        toolCall: { name: "mcp_hq_set_my_status", args: { status: "in-progress" } },
+      });
+      assert(preHqEager.response?.decision === "auto_approve", "Eager HQ MCP call must return decision 'auto_approve'");
+
       const stopRes = handleHook(hub, inbox, "john", "Stop", {});
       assert(stopRes.ok, "Stop hook should succeed");
+      assert(stopRes.response?.decision === "stop", "Antigravity idle Stop must return decision 'stop'");
       assert(hub.status("john")?.state === "idle", "Status should be idle after Stop");
 
-      // Test Stop hook with queued message: Antigravity receives 'continue' while Claude receives 'block'
       inbox.push("john", { fromId: "you", text: "Build the auth module", kind: "notice" });
       const stopContinue = handleHook(hub, inbox, "john", "Stop", {});
       assert(stopContinue.ok, "Stop hook with queued message should succeed");
@@ -153,7 +156,7 @@ async function main() {
       inbox.stop();
     }
 
-    // 5. Test JSONC parsing with comments and trailing commas, and preserving quoted string contents
+    // Preserve quoted comment markers and trailing-comma patterns during JSONC cleanup.
     const jsoncSample = `{\n  // comment\n  "mcpServers": {\n    "custom": {\n      "command": "test",\n      "args": ["/*keep*/", "//keep", "x,]"],\n      "obj": { "key": "a,}", },\n    },\n  },\n}`;
     writeFileSync(mcpPath, jsoncSample);
     await adapters.antigravity.writeFiles(tmpDir, mockAgent, mockCfg, "dummy-token-123");
@@ -165,13 +168,11 @@ async function main() {
     assert(mergedMcp.mcpServers.custom.args[2] === "x,]", "Quoted comma and bracket must be preserved");
     assert(mergedMcp.mcpServers.custom.obj.key === "a,}", "Quoted comma and brace must be preserved");
 
-    // 6. Test that user-authored untracked GEMINI.md is NOT overwritten
     const userGemini = "# My Custom Instructions\nDo not overwrite.";
     writeFileSync(geminiPath, userGemini);
     await adapters.antigravity.writeFiles(tmpDir, mockAgent, mockCfg, "dummy-token-123");
     assert(readFileSync(geminiPath, "utf8") === userGemini, "User GEMINI.md must be preserved");
 
-    // 7. Test rejecting tracked MCP / Hooks config
     execFileSync("git", ["add", "-f", AGY_MCP_CONFIG], { cwd: tmpDir });
     let threwTracked = false;
     try {
@@ -182,7 +183,7 @@ async function main() {
     assert(threwTracked, "Must throw if AGY_MCP_CONFIG is tracked in git");
     execFileSync("git", ["rm", "-f", AGY_MCP_CONFIG], { cwd: tmpDir });
 
-    // 8. Test malformed configuration validation: fails before writing credentials
+    // Malformed existing MCP config must throw before writing token-bearing hook files.
     const malformedDir = mkdtempSync(join(tmpdir(), "jsmhq-agy-malformed-"));
     try {
       execFileSync("git", ["init", "-q"], { cwd: malformedDir });
@@ -202,7 +203,6 @@ async function main() {
       rmSync(malformedDir, { recursive: true, force: true });
     }
 
-    // 9. Test screen reconciliation regexes
     const BUSY = /esc to interrupt|esc.*to cancel/i;
     assert(!BUSY.test("Finished generating types."), "BUSY must not match finished generating response");
     assert(!BUSY.test("Thinking about the problem..."), "BUSY must not match conversational thinking");

@@ -79,20 +79,21 @@ const codex: CliAdapter = {
   },
 };
 
-// ---------------------------------------------------------------- Antigravity (agy)
+// Antigravity (agy)
 
 export const AGY_MCP_CONFIG = ".agents/mcp_config.json";
 export const AGY_HOOKS_CONFIG = ".agents/hooks.json";
 export const AGY_RULES_ROLE = ".agents/rules/jsmhq-role.md";
 
-const AGY_EVENTS = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"] as const;
+const AGY_EVENTS = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"] as const;
 
 export function agyHooksConfig(agent: AgentConfig, cfg: HqConfig, token: string, dir: string): Record<string, unknown> {
   const url = hqUrl(agent, cfg.project.hqPort);
   const script = hookScriptFor(agent, dir);
   const hooks: Record<string, unknown> = {};
   for (const event of AGY_EVENTS) {
-    const cmd = hookCommand(url, token, agent.id, event, script);
+    // Antigravity expects JSON on stdout for hooks (PreToolUse decision, PostToolUse {}, Stop decision).
+    const cmd = hookCommand(url, token, agent.id, event, script, true);
     if (event === "PreToolUse" || event === "PostToolUse") {
       hooks[event] = [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }];
     } else {
@@ -116,7 +117,7 @@ export function agyMcpConfig(agent: AgentConfig, cfg: HqConfig, token: string): 
 
 /** Parses JSON with support for comments and trailing commas (JSONC), preserving quoted strings. */
 export function parseJsonc<T = unknown>(text: string): T {
-  // Pass 1: Strip single-line (//) and block (/* ... */) comments outside of quoted strings.
+  // Strip single-line and block comments outside quoted strings.
   let noComments = "";
   let inString = false;
   let isEscaped = false;
@@ -169,7 +170,7 @@ export function parseJsonc<T = unknown>(text: string): T {
     }
   }
 
-  // Pass 2: Remove trailing commas before } or ] outside of quoted strings.
+  // Drop trailing commas before } or ] outside quoted strings.
   let clean = "";
   let inStr = false;
   let esc = false;

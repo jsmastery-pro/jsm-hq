@@ -92,7 +92,7 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
       const agent = newAgent(id, name, str(input.role, 40).trim() || "Developer", color, false);
       agent.cli = input.cli === "codex" ? "codex" : input.cli === "antigravity" ? "antigravity" : "claude";
       agent.model = str(input.model, 60).trim();
-      agent.mode = input.mode === "local" ? "local" : "sandbox";
+      agent.mode = input.mode === "local" ? "local" : input.mode === "sandbox" ? "sandbox" : agent.cli === "antigravity" ? "local" : "sandbox";
       const lead = team().find((a) => a.isLead);
       if (lead) agent.sandbox = structuredClone(lead.sandbox);
       team().push(agent);
@@ -113,6 +113,8 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
       if (p.mode === "sandbox" || p.mode === "local") agent.mode = p.mode;
       if ((p.cli === "claude" || p.cli === "codex" || p.cli === "antigravity") && p.cli !== agent.cli) {
         agent.cli = p.cli;
+        // Antigravity CLI runs in Local mode (no built-in sbx image yet).
+        if (p.cli === "antigravity" && p.mode !== "sandbox") agent.mode = "local";
         // Model names don't carry over between CLIs.
         if (typeof p.model !== "string") agent.model = "";
       }
@@ -260,6 +262,8 @@ export function makeCommands(hub: Hub, sessions: Sessions, planner: Planner, inb
         used.add(id);
         const agent = newAgent(id, clean, isLead ? "Lead" : str(role, 40).trim() || "Developer", agentPalette[used.size - 1] ?? agentPalette[0], isLead);
         agent.cli = agentCli;
+        // Antigravity CLI has no built-in Docker Sandbox image yet, so default it to Local mode.
+        if (agentCli === "antigravity") agent.mode = "local";
         return agent;
       };
       const lead = make(input.lead?.name ?? LEAD_NAME, "Lead", cli(input.lead?.cli), true);

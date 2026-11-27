@@ -29,16 +29,28 @@ export interface HookResult {
   response?: Record<string, unknown>;
 }
 
+function isHqMcpToolCall(toolCall?: { name?: string; args?: unknown }): boolean {
+  const name = toolCall?.name ?? "";
+  if (name.startsWith("mcp_hq_")) return true;
+  if (name === "call_mcp_tool" && toolCall?.args && typeof toolCall.args === "object") {
+    const args = toolCall.args as Record<string, unknown>;
+    return args.ServerName === "hq" || args.serverName === "hq";
+  }
+  return false;
+}
+
 export function handleHook(hub: Hub, inbox: Inbox, agentId: string, event: string, body: HookPayload): HookResult {
   const st = hub.status(agentId);
   const name = hub.name(agentId);
   if (!st) return { ok: false };
+  const isAgy = hub.cfg(agentId)?.cli === "antigravity";
   inbox.noteHook(agentId, event);
 
   switch (event) {
     case "SessionStart":
       turnOpen.set(agentId, false);
       hub.setStatus(agentId, { state: "idle", note: "Ready" });
+      if (isAgy) return { ok: true, response: {} };
       break;
     case "UserPromptSubmit":
     case "PreInvocation": {
@@ -46,20 +58,27 @@ export function handleHook(hub: Hub, inbox: Inbox, agentId: string, event: strin
       const prompt = body.prompt ?? body.lastUserInput;
       hub.setStatus(agentId, { state: "working", note: prompt ? clip(prompt.replace(/\s+/g, " ")) : null });
       if (st.state !== "working") hub.activity("task.started", agentId, `${name} is working`);
+      if (isAgy) return { ok: true, response: {} };
       break;
     }
     case "PreToolUse": {
       // Stale: the turn already ended. (Unknown, e.g. after an HQ restart, is allowed.)
-      if (turnOpen.get(agentId) === false) break;
-      const toolName = body.tool_name ?? body.toolCall?.name;
-      // Also clears "needs input" once a permission prompt is answered.
-      if (st.state !== "working" || st.note?.startsWith("Asking")) hub.setStatus(agentId, { state: "working", note: toolName ? `Using ${toolName}` : null });
+      if (turnOpen.get(agentId) !== false) {
+        const toolName = body.tool_name ?? body.toolCall?.name;
+        // Also clears "needs input" once a permission prompt is answered.
+        if (st.state !== "working" || st.note?.startsWith("Asking")) hub.setStatus(agentId, { state: "working", note: toolName ? `Using ${toolName}` : null });
+      }
+      if (isAgy) {
+        return { ok: true, response: { decision: isHqMcpToolCall(body.toolCall) ? "auto_approve" : "allow" } };
+      }
       break;
     }
     case "PostToolUse":
       // A tool finished: if it was waiting on the user (a question or a permission), they answered.
-      if (turnOpen.get(agentId) === false) break;
-      if (st.state === "needs-input") hub.setStatus(agentId, { state: "working", note: "Continuing after your answer" });
+      if (turnOpen.get(agentId) !== false && st.state === "needs-input") {
+        hub.setStatus(agentId, { state: "working", note: "Continuing after your answer" });
+      }
+      if (isAgy) return { ok: true, response: {} };
       break;
     case "PermissionRequest": {
       // Codex: an approval prompt is waiting in the terminal.
@@ -86,13 +105,13 @@ export function handleHook(hub: Hub, inbox: Inbox, agentId: string, event: strin
       if (queued) {
         turnOpen.set(agentId, true); // Agent continues: same turn
         hub.setStatus(agentId, { state: "working", note: "Reading new messages" });
-        const cli = hub.cfg(agentId)?.cli;
-        const decision = cli === "antigravity" ? "continue" : "block";
+        const decision = isAgy ? "continue" : "block";
         return { ok: true, response: { decision, reason: queued } };
       }
       turnOpen.set(agentId, false);
       hub.setStatus(agentId, { state: "idle", note: "Finished — ready for the next instruction" });
       hub.activity("agent.answered", agentId, `${name} finished a turn`);
+      if (isAgy) return { ok: true, response: { decision: "stop" } };
       break;
     }
     case "SessionEnd":

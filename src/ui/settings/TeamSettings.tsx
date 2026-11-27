@@ -61,7 +61,7 @@ function AgentRow({ agent, expanded, onToggle, onRemove }: { agent: AgentConfig;
           )}
         </Field>
         <Field label="Agent">
-          <CliSelect value={agent.cli} onChange={(cli) => set({ cli })} />
+          <CliSelect value={agent.cli} onChange={(cli) => set(cli === "antigravity" ? { cli, mode: "local" } : { cli })} />
         </Field>
         <Field label="Runs in">
           <select className="field" value={agent.mode} onChange={(e) => set({ mode: e.target.value as AgentMode })}>
@@ -84,7 +84,7 @@ function AgentRow({ agent, expanded, onToggle, onRemove }: { agent: AgentConfig;
         </div>
       </div>
       {agent.cli === "antigravity" && agent.mode === "sandbox" && (
-        <div className="border-t-2 border-dashed border-red/40 bg-red/10 px-3 py-1 text-[12px] text-red">
+        <div className="border-t-2 border-dashed border-orange bg-warn-soft px-3 py-1 text-[12px]">
           Docker Sandboxes does not have a built-in <code>agy</code> image yet. Switch to <strong>Local mode</strong> to run Antigravity in an isolated workspace.
         </div>
       )}
