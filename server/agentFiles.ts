@@ -23,7 +23,7 @@ export interface RoleExtras {
 }
 
 /** HQ ≤ 0.3 wrote its role to ROLE.md; recognise that so it can be cleaned up. */
-const isHqRole = (text: string) => text.includes("## Team MCP (server `hq`)") && text.includes("You are managed by JSM HQ.");
+export const isHqRole = (text: string) => text.includes("## Team MCP (server `hq`)") && text.includes("You are managed by JSM HQ.");
 
 /**
  * The folder's own ROLE.md, if it has one (it's included in the generated role). A ROLE.md that an
@@ -166,10 +166,10 @@ export function roleMd(agent: AgentConfig, cfg: HqConfig, extras: RoleExtras = {
 type HookEntry = { matcher?: string; hooks: { type: "command"; command: string; timeout?: number }[] };
 type Settings = { hooks?: Record<string, HookEntry[]>; permissions?: { allow?: string[]; [k: string]: unknown }; [k: string]: unknown };
 
-export function hookCommand(url: string, token: string, agentId: string, event: string, script: string | null = null): string {
-  if (script) return `node "${script}" ${url}/hook/${agentId}/${event} ${token}${event === "Stop" ? " --print-reply" : ""} ${MARK_ARG}`;
-  // Stop prints HQ's reply: {"decision":"block","reason":…} hands over queued messages.
-  const out = event === "Stop" ? "2>/dev/null" : ">/dev/null 2>&1";
+export function hookCommand(url: string, token: string, agentId: string, event: string, script: string | null = null, printReply = event === "Stop"): string {
+  if (script) return `node "${script}" ${url}/hook/${agentId}/${event} ${token}${printReply ? " --print-reply" : ""} ${MARK_ARG}`;
+  // Stop (and Antigravity hooks) print HQ's JSON reply to stdout.
+  const out = printReply ? "2>/dev/null" : ">/dev/null 2>&1";
   return `curl -sf -m 4 -X POST -H 'Authorization: Bearer ${token}' -H 'Content-Type: application/json' --data-binary @- '${url}/hook/${agentId}/${event}' ${out} || true ${MARK}`;
 }
 
