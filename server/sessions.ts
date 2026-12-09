@@ -8,8 +8,9 @@ import { homedir } from "node:os";
 import { stackSkills } from "../src/data/stack";
 import { hasHqSkills, prepareSkills } from "./skills";
 import { resolve, sep } from "node:path";
-import { HOST_TERMINAL, type AgentCli, type SetupCheckId, type WorkspaceInfo } from "../src/data/types";
-import { adapters, localBinary } from "./adapters";
+import { CLI_LABEL, HOST_TERMINAL, usesScreenTracking, type AgentCli, type SetupCheckId, type WorkspaceInfo } from "../src/data/types";
+import { adapters, TEAM_MCP_ENV } from "./adapters";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Hub } from "./hub";
 import { sessionBackend, type LaunchSpec, type TermHandle } from "./backends";
 import { resolveCommand } from "./backends/pty";
@@ -17,7 +18,7 @@ import { loadEnvFile } from "./backends/tmux";
 import { sandboxList } from "./lib/json";
 import { run } from "./lib/exec";
 import { log } from "./lib/log";
-import { projectHome, sessionName } from "./paths";
+import { projectHome, sessionName, teamMcpToken } from "./paths";
 import { POLICY_NOT_INITIALIZED, policyVerdict, runSetupChecks } from "./setup";
 import { ensureWorkspace, workspaceFor } from "./workspace";
 
@@ -55,6 +56,7 @@ export class Sessions {
   private closing = new WeakSet<IPty>(); // closed on purpose: no "[shell closed]" line
   private shellGen = new Map<string, number>();
   private policyOk = false;
+  private setupRefresh: Promise<void> | null = null;
   /** Called whenever an agent's Claude Code session goes away (stop, restart, crash). */
   onSessionDown: (agentId: string) => void = () => {};
   /** Called once an agent's sandbox exists after Start (to apply its network rules). */
@@ -70,6 +72,7 @@ export class Sessions {
   private polling: NodeJS.Timeout | null = null;
   /** Consecutive polls that saw a "working" agent's screen sitting idle. */
   private idleScreens = new Map<string, number>();
+  private openCodeDeliveries = new Map<string, AbortController>();
 
   constructor(private hub: Hub, private agentToken: string) {}
 
@@ -77,9 +80,15 @@ export class Sessions {
     return sessionName(this.hub.slug, agentId);
   }
 
+  private sessionDown(id: string) {
+    this.openCodeDeliveries.get(id)?.abort();
+    this.onSessionDown(id);
+  }
+
   // ------------------------------------------------------------ lifecycle
 
   async start(id: string) {
+    while (this.setupRefresh) await this.setupRefresh;
     const hub = this.hub;
     const agent = hub.cfg(id);
     const st = hub.status(id);
@@ -93,13 +102,12 @@ export class Sessions {
     if (!setup.checks.find((c) => c.id === "tmux" && c.status === "ok")) return fail("tmux is not installed. See the setup checklist.");
     if (agent.mode === "sandbox" && !setup.sandboxReady) return fail("Docker Sandboxes isn't ready on this machine. Finish the setup checklist, or switch this agent to Local mode.");
     const check = (cid: string) => setup.checks.find((c) => c.id === cid)?.status;
-    if (agent.mode === "local" && agent.cli === "claude" && check("claude") !== "ok") return fail("Claude Code isn't installed. See the setup checklist.");
-    if (agent.mode === "local" && agent.cli === "codex" && check("codex") !== "ok") return fail("Codex isn't installed on this machine. See the setup checklist, or run this agent in a sandbox.");
+    if (agent.mode === "local" && check(agent.cli) !== "ok") return fail(`${CLI_LABEL[agent.cli]} isn't ready. See the setup checklist.`);
     if (agent.mode === "sandbox" && agent.cli === "codex" && check("openai-secret") !== "ok")
       return fail("Codex needs an OpenAI key in sbx. Run `sbx secret set openai --oauth` (Setup checklist → Run in terminal).");
 
     const name = this.name(id);
-    this.onSessionDown(id);
+    this.sessionDown(id);
     try {
       hub.setSession(id, { state: "starting", detail: "Preparing folder…", workspace: workspaceFor(agent, hub.slug) });
       const dir = await ensureWorkspace(agent, hub.slug, hub.repo);
@@ -117,10 +125,12 @@ export class Sessions {
         const launch = adapter.launch(agent);
         const envFile = this.envFileFor(id);
         // Local mode: the agent gets the env file's variables (tmux only: there's no shell to load them into otherwise).
-        let spec: LaunchSpec = { file: localBinary[agent.cli], args: launch.args, envFile };
+        const agentEnv = usesScreenTracking(agent.cli) ? { [TEAM_MCP_ENV]: teamMcpToken(this.agentToken, id) } : undefined;
+        let spec: LaunchSpec = { file: agent.cli, args: launch.args, envFile, env: agentEnv };
         if (agent.mode === "local" && envFile && !this.backend.persistent)
           hub.activity("session", id, `${agent.name}'s env file isn't loaded in Local mode on Windows. Use Sandbox mode for app variables.`);
         if (agent.mode === "sandbox") {
+          if (!launch.sbxAgent) throw new Error("No Docker Sandbox adapter for this CLI.");
           hub.setSession(id, { detail: "Allowing the sandbox to reach HQ…" });
           await this.ensurePolicy();
           hub.setSession(id, { detail: "Starting sandbox…" });
@@ -129,16 +139,16 @@ export class Sessions {
           const { cpus, memoryGb } = agent.sandbox.resources;
           const isNew = !(await this.sandboxExists(name));
           const size = !isNew ? [] : [...(cpus ? ["--cpus", String(cpus)] : []), ...(memoryGb ? ["--memory", `${Math.round(memoryGb * 1024)}m`] : [])];
-          const env = [...(envFile ? ["--env-file", envFile] : []), "-e", `BROWSER=${SANDBOX_BROWSER}`];
+          const env = [...(envFile ? ["--env-file", envFile] : []), "-e", `BROWSER=${SANDBOX_BROWSER}`, ...(agentEnv ? ["-e", TEAM_MCP_ENV] : [])];
           const args = launch.args.length ? ["--", ...launch.args] : [];
-          spec = { file: "sbx", args: ["run", "--name", name, ...size, ...env, launch.sbxAgent, dir, ...args], envFile: null };
+          spec = { file: "sbx", args: ["run", "--name", name, ...size, ...env, launch.sbxAgent, dir, ...args], envFile: null, env: agentEnv };
         }
         await this.backend.create(name, dir, spec, { cols: 200, rows: 50 });
       }
       this.attach(id);
       hub.setSession(id, { state: "running", detail: null, workspace: dir });
       hub.setStatus(id, { state: "idle", note: agent.mode === "sandbox" ? "Sandbox running" : "Running locally" });
-      hub.activity("session", id, `${agent.name} started (${agent.cli === "codex" ? "Codex" : "Claude Code"}, ${agent.mode === "sandbox" ? "Docker Sandbox" : "Local mode"})`);
+      hub.activity("session", id, `${agent.name} started (${CLI_LABEL[agent.cli]}, ${agent.mode === "sandbox" ? "Docker Sandbox" : "Local mode"})`);
       if (agent.mode === "sandbox") {
         setTimeout(() => void this.refreshSandboxSizes(), 4000);
         void this.whenSandboxExists(id).then((ok) => ok && this.onSandboxReady(id));
@@ -153,7 +163,7 @@ export class Sessions {
     const agent = hub.cfg(id);
     if (!agent) return;
     const name = this.name(id);
-    this.onSessionDown(id);
+    this.sessionDown(id);
     this.detach(id);
     this.closeShell(id);
     await this.backend.kill(name);
@@ -196,7 +206,7 @@ export class Sessions {
     if (!agent) return [];
     const done: string[] = [];
     const name = this.name(id);
-    this.onSessionDown(id);
+    this.sessionDown(id);
     this.detach(id);
     this.closeShell(id);
     await this.backend.kill(name);
@@ -258,7 +268,7 @@ export class Sessions {
     hub.setStatus(id, { state: "idle", note: "Restarting" });
     hub.activity("session", id, `Restarting ${agent.name}`);
     try {
-      this.onSessionDown(id);
+      this.sessionDown(id);
       this.detach(id);
       await this.backend.kill(this.name(id));
       // Switched to Local mode since it started: don't leave its old sandbox running.
@@ -358,9 +368,46 @@ export class Sessions {
 
   /** Types a line into an agent's prompt and submits it. */
   async typeInto(agentId: string, text: string): Promise<boolean> {
-    if (!(await this.backend.type(this.name(agentId), text))) return false;
-    await new Promise((r) => setTimeout(r, 200));
-    return this.backend.enter(this.name(agentId));
+    const agent = this.hub.cfg(agentId);
+    const name = this.name(agentId);
+    if (agent && usesScreenTracking(agent.cli) && await this.agentScreen(agent.cli, name) !== "idle") return false;
+    if (agent?.cli === "opencode") return this.deliverOpenCode(agentId, name, text);
+    if (!(await this.backend.type(name, text))) return false;
+    await delay(200);
+    return this.backend.enter(name);
+  }
+
+  private async deliverOpenCode(id: string, name: string, text: string): Promise<boolean> {
+    const delivery = new AbortController();
+    this.openCodeDeliveries.set(id, delivery);
+    const { signal } = delivery;
+    const wanted = text.replace(/\s/g, "");
+    let entered = false;
+    try {
+      if (!(await this.backend.type(name, text))) return false;
+      while (!signal.aborted) {
+        const lines = (await this.backend.screenText(name, 50)).split("\n");
+        const footer = lines.pop() ?? "";
+        const busy = /esc (?:to )?(?:interrupt|stop|cancel)/i.test(footer);
+        if (entered && (busy || (/ctrl\+p menu$/.test(footer) && /^┃(?: Ask anything, \/ for commands, @ for context…)?$/.test(lines.at(-1) ?? "")))) return true;
+        if (!signal.aborted && !busy && /ctrl\+p menu$/.test(footer)) {
+          const draft: string[] = [];
+          while (lines.at(-1)?.startsWith("┃")) draft.unshift(lines.pop()!.slice(1));
+          if (draft.join("").replace(/\s/g, "") === wanted) {
+            entered = (await this.backend.enter(name)) || entered;
+            await delay(1000, undefined, { signal });
+            continue;
+          }
+        }
+        await delay(500, undefined, { signal });
+      }
+      return false;
+    } catch (err) {
+      if (signal.aborted) return false;
+      throw err;
+    } finally {
+      if (this.openCodeDeliveries.get(id) === delivery) this.openCodeDeliveries.delete(id);
+    }
   }
 
   async pressEnter(agentId: string): Promise<boolean> {
@@ -424,7 +471,7 @@ export class Sessions {
             await this.backend.kill(name);
             this.detach(agent.id);
             this.closeShell(agent.id);
-            this.onSessionDown(agent.id);
+            this.sessionDown(agent.id);
             this.hub.setSession(agent.id, { state: "failed", detail });
             this.hub.setStatus(agent.id, { state: "idle", note: "Session ended" });
             this.hub.activity("session", agent.id, `${agent.name}'s session ended`);
@@ -434,14 +481,15 @@ export class Sessions {
           if (st.session.state !== "running") {
             this.hub.setSession(agent.id, { state: "running", detail: null, workspace: workspaceFor(agent, this.hub.slug) });
             this.hub.setStatus(agent.id, { note: "Reattached" });
-            this.onSessionReattached(agent.id);
+            if (!usesScreenTracking(agent.cli)) this.onSessionReattached(agent.id);
           }
           if (agent.cli === "codex") await this.watchCodexScreen(agent.id, name);
-          await this.reconcileFromScreen(agent.id, agent.cli, name);
+          if (usesScreenTracking(agent.cli)) await this.watchAgentScreen(agent.id, agent.cli, name);
+          else await this.reconcileFromScreen(agent.id, agent.cli, name);
         } else if (st.session.state === "running") {
           this.detach(agent.id);
           this.closeShell(agent.id);
-          this.onSessionDown(agent.id);
+          this.sessionDown(agent.id);
           this.hub.setSession(agent.id, { state: "stopped", detail: null });
           this.hub.setStatus(agent.id, { state: "idle", note: "Stopped" });
         }
@@ -454,6 +502,28 @@ export class Sessions {
       // Sandbox sizes change rarely; check every ~30s (and right after a start).
       if (n++ % 10 === 0 && this.hub.snap.setup.sandboxReady) void this.refreshSandboxSizes();
     }, 3000);
+  }
+
+  private async agentScreen(cli: AgentCli, name: string) {
+    const screen = await this.backend.screenText(name, 16);
+    const lines = screen.split("\n");
+    const footer = lines.at(-1) ?? "";
+    if (/esc (?:to )?(?:interrupt|stop|cancel)/i.test(footer)) return "working";
+    if (cli === "opencode" && !/^Default · Default model\b/i.test(footer) && /ctrl\+p menu\s*$/.test(footer) &&
+        /^┃(?: Ask anything, \/ for commands, @ for context…)?$/.test(lines.at(-2) ?? "")) return "idle";
+    if (cli === "agy" && /^\? for shortcuts/.test(footer) &&
+        /^>(?: [A-Za-z-]+ mode: .*shift\+tab to cycle\))?$/.test(lines.at(-3) ?? "")) return "idle";
+    if (/Do you trust the contents of this project|Allow once|Allow always|Dangerous Command/i.test(screen)) return "needs-input";
+    return null;
+  }
+
+  private async watchAgentScreen(id: string, cli: AgentCli, name: string) {
+    const state = await this.agentScreen(cli, name);
+    const st = this.hub.status(id);
+    if (!state || !st || st.session.state !== "running") return;
+    if (state === "idle") this.onSessionReattached(id);
+    const note = state === "idle" ? "Ready" : state === "working" ? "Working" : "Asking: check the agent terminal";
+    if (st.state !== state || st.note !== note) this.hub.setStatus(id, { state, note });
   }
 
   /**
@@ -528,8 +598,16 @@ export class Sessions {
 
   // ------------------------------------------------------------ setup helper
 
-  async recheckSetup() {
-    this.hub.setSetup(await runSetupChecks(this.hub.repo, this.hub.snap.config.team));
+  recheckSetup() {
+    const refresh = runSetupChecks(this.hub.repo, structuredClone(this.hub.snap.config.team))
+      .then((setup) => {
+        if (this.setupRefresh === refresh) this.hub.setSetup(setup);
+      })
+      .finally(() => {
+        if (this.setupRefresh === refresh) this.setupRefresh = null;
+      });
+    this.setupRefresh = refresh;
+    return refresh;
   }
 
   /** Runs a program in a terminal the browser can watch and type into (id must start with "setup:"). */
@@ -692,6 +770,7 @@ export class Sessions {
   }
 
   shutdown() {
+    for (const delivery of this.openCodeDeliveries.values()) delivery.abort();
     for (const p of this.shells.values()) p.kill();
     if (this.polling) clearInterval(this.polling);
     // tmux keeps the agents running; the pty backend stops them.

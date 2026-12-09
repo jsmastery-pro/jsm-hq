@@ -2,6 +2,7 @@
 // into its terminal. If it's busy, the message waits and is handed over by the
 // agent's Stop hook when its turn ends (Claude Code then continues with it).
 
+import { usesScreenTracking } from "../src/data/types";
 import type { Hub } from "./hub";
 import { log } from "./lib/log";
 
@@ -122,6 +123,8 @@ export class Inbox {
       }
       // If the prompt didn't submit (Enter swallowed), press it once more.
       await new Promise((r) => setTimeout(r, SUBMIT_CHECK_MS));
+      const agent = this.hub.cfg(agentId);
+      if (agent && usesScreenTracking(agent.cli)) return; // Never replay Enter into an Antigravity or OpenCode dialog.
       if ((this.lastSubmit.get(agentId) ?? 0) < typedAt && this.hub.status(agentId)?.state === "idle") {
         log.warn(`${agentId}: no prompt submit after typing; pressing Enter again`);
         await this.keys.enter(agentId);

@@ -25,10 +25,13 @@ export interface SandboxSettings {
 
 export type AgentMode = "sandbox" | "local";
 
-/** Which coding agent CLI runs in the sandbox. */
-export type AgentCli = "claude" | "codex";
+/** Which coding agent CLI to launch. */
+export type AgentCli = "claude" | "codex" | "agy" | "opencode";
 
-export const CLI_LABEL: Record<AgentCli, string> = { claude: "Claude Code", codex: "Codex" };
+export const CLI_LABEL: Record<AgentCli, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity (agy)", opencode: "OpenCode" };
+
+export const usesScreenTracking = (cli: AgentCli) => cli === "agy" || cli === "opencode";
+export const isAgentCli = (cli: unknown): cli is AgentCli => typeof cli === "string" && Object.hasOwn(CLI_LABEL, cli);
 
 export interface AgentConfig {
   id: string; // "john"
@@ -246,7 +249,7 @@ export interface RemoveAgentOptions {
 
 // ---------------------------------------------------------------- Setup
 
-export type SetupCheckId = "os" | "sbx" | "sbx-login" | "sbx-policy" | "tmux" | "gh" | "gh-remote" | "github-secret" | "claude" | "codex" | "openai-secret";
+export type SetupCheckId = "os" | "sbx" | "sbx-login" | "sbx-policy" | "tmux" | "gh" | "gh-remote" | "github-secret" | "claude" | "codex" | "openai-secret" | "agy" | "opencode";
 export type SetupStatus = "ok" | "missing" | "unsupported" | "warning";
 
 export interface SetupFix {

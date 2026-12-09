@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { arch, cpus, platform, release, totalmem } from "node:os";
 import type { AgentConfig, SetupCheck, SetupFix, SetupState } from "../src/data/types";
 import { usesTmux } from "./backends";
+import { resolveCommand } from "./backends/pty";
 import { parseCliJson, sandboxList } from "./lib/json";
 import { has, run } from "./lib/exec";
 import type { RepoInfo } from "./repo";
@@ -143,10 +144,16 @@ async function checkGh(brew: boolean): Promise<Check> {
       detail: "Not installed.",
       fix: fix(os === "darwin" ? "brew install gh" : os === "win32" ? "winget install --id GitHub.cli" : "sudo apt install gh", os === "darwin" ? brew : os === "win32", "https://cli.github.com"),
     };
-  const r = await run("gh", ["auth", "status"], { timeoutMs: 10_000 });
+  const r = await run("gh", ["auth", "status"], { timeoutMs: 30_000 });
   const out = r.stdout + r.stderr;
   if (r.ok) return { ...base, status: "ok", detail: `Signed in as ${out.match(/account (\S+)/)?.[1] ?? "you"}`, fix: null };
-  return { ...base, status: "missing", detail: "Not signed in.", fix: fix("gh auth login", true, "https://cli.github.com/manual/gh_auth_login") };
+  const loggedOut = /not logged in|failed to log in|not authenticated|invalid token/i.test(out);
+  return {
+    ...base,
+    status: loggedOut ? "missing" : "warning",
+    detail: loggedOut ? "Not signed in." : "Could not verify GitHub authentication. Check again once GitHub is reachable.",
+    fix: fix("gh auth login", true, "https://cli.github.com/manual/gh_auth_login"),
+  };
 }
 
 function checkRemote(repo: RepoInfo): Check {
@@ -194,10 +201,28 @@ async function checkOpenAiSecret(sbxOk: boolean): Promise<Check> {
   return { ...base, status: "missing", detail: "Codex agents can't sign in until this is set. Opens your browser to sign in with ChatGPT.", fix: fix("sbx secret set openai --oauth", true, "https://docs.docker.com/ai/sandboxes/") };
 }
 
-/** `team` adds the Codex checks only when the team has Codex agents. */
+async function checkExtraCli(id: "agy" | "opencode"): Promise<Check> {
+  const base = { id, label: id === "agy" ? "Antigravity CLI (Local mode)" : "OpenCode CLI (Local mode)", neededFor: "local" as const };
+  const probe = await resolveCommand(id, ["--version"]).catch(() => ({ file: id, args: ["--version"] }));
+  const version = await run(probe.file, probe.args, { timeoutMs: 30_000 });
+  if (version.ok && (id !== "opencode" || /^(?:opencode\s+)?v?(?:[2-9]|[1-9]\d+)\./i.test(version.stdout.trim())))
+    return { ...base, status: "ok", detail: version.stdout.trim(), fix: null };
+  return {
+    ...base,
+    status: "missing",
+    detail: id === "agy" ? "Install the agy binary and sign in." : "Install OpenCode 2 or later and connect a provider.",
+    fix: id === "agy" ? fix("curl -fsSL https://antigravity.google/cli/install.sh | bash", false, "https://antigravity.google/docs/cli/")
+      : fix("npm install -g opencode-ai", false, "https://opencode.ai/docs/"),
+  };
+}
+
+/** Add setup checks for the CLIs selected by the team. */
 export async function runSetupChecks(repo: RepoInfo, team: AgentConfig[] = []): Promise<SetupState> {
   const brew = os === "darwin" && (await has("brew"));
-  const [osCheck, sbx, tmux, claude, gh] = await Promise.all([checkOs(), checkSbx(brew), checkTmux(brew), checkClaude(), checkGh(brew)]);
+  const extraClis = (["agy", "opencode"] as const).filter((id) => team.some((agent) => agent.cli === id && agent.mode === "local"));
+  const [osCheck, sbx, tmux, claude, gh, extraChecks] = await Promise.all([
+    checkOs(), checkSbx(brew), checkTmux(brew), checkClaude(), checkGh(brew), Promise.all(extraClis.map(checkExtraCli)),
+  ]);
   const sbxOk = sbx.status === "ok";
   const [login, secret] = await Promise.all([checkSbxLogin(sbxOk), checkGithubSecret(sbxOk)]);
   const policy = await checkSbxPolicy(login.status === "ok");
@@ -205,12 +230,13 @@ export async function runSetupChecks(repo: RepoInfo, team: AgentConfig[] = []): 
   const codexAgents = team.filter((a) => a.cli === "codex");
   if (codexAgents.some((a) => a.mode === "sandbox")) checks.splice(5, 0, await checkOpenAiSecret(sbxOk));
   if (codexAgents.some((a) => a.mode === "local")) checks.push(await checkCodex());
+  checks.push(...extraChecks);
   const ok = (c: SetupCheck) => c.status === "ok";
   return {
     machine: { cpus: cpus().length, memoryGb: Math.round(totalmem() / 1024 ** 3), persistentAgents: usesTmux() },
     checks,
     sandboxReady: osCheck.status !== "unsupported" && ok(sbx) && ok(login) && ok(policy) && ok(tmux),
-    localReady: ok(tmux) && ok(claude),
+    localReady: ok(tmux) && checks.some((c) => c.neededFor === "local" && c.id !== "tmux" && ok(c)),
     checkedAt: new Date().toISOString(),
   };
 }

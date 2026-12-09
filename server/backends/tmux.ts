@@ -36,7 +36,7 @@ export const tmuxBackend: SessionBackend = {
   exists: (name) => tmux.hasSession(name),
 
   async create(name, cwd, spec) {
-    await tmux.newSession(name, cwd, shellCommand(spec));
+    await tmux.newSession(name, cwd, shellCommand(spec), spec.env);
   },
 
   kill: (name) => tmux.killSession(name),

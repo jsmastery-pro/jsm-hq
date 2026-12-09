@@ -30,7 +30,7 @@ npx @therealjsmastery/jsm-hq@latest
 
 HQ opens in your browser and walks you through the rest:
 
-1. **Welcome:** name the project and pick a lead and workers (Claude Code or Codex for each).
+1. **Welcome:** name the project and pick a CLI for the lead and each worker.
 2. **Setup checklist:** anything missing on your machine is listed with the command to fix it.
 3. **Start team** in the top bar, then message the lead, for example: *"Plan two small tasks for Dwight and assign the first one."*
 
@@ -43,6 +43,19 @@ mkdir hq-test && cd hq-test
 git init -b main && echo "# HQ test" > README.md && git add . && git commit -m init
 npx @therealjsmastery/jsm-hq@latest
 ```
+
+### Antigravity and OpenCode
+
+Select **Antigravity (agy)** or **OpenCode** in Welcome or **Settings → Team**. Both support **Local** and **Sandbox** mode. Local agents use the CLI credentials on your machine. Sandbox agents authenticate separately inside their guest. OpenCode uses Docker's OpenCode sandbox with OpenCode 2 Mini. Antigravity uses the Shell sandbox and installs the official CLI in the guest on first launch. For the first Antigravity Sandbox start, allow `antigravity.google`, `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, and `storage.googleapis.com` in that agent’s sandbox network settings if your policy blocks them. Allow the chosen provider’s sign-in and model endpoints as needed. If Antigravity asks you to trust the workspace, approve the prompt in its terminal. Leave the model field blank to use the CLI default.
+
+To run this checkout against your own project:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm hq --repo /path/to/your/project
+```
+
+HQ configures the agent's role and Team MCP in its workspace. Use a separate managed clone for each agent. OpenCode workspaces need to be free of existing project-level OpenCode config files.
 
 ### Options
 

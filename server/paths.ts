@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -46,4 +46,9 @@ export function browserToken(projectSlug: string, dev: boolean): string {
   const tok = randomBytes(24).toString("hex");
   writeFileSync(file, tok, { mode: 0o600 });
   return tok;
+}
+
+/** Scope credentials exposed to agent processes to their own Team MCP identity. */
+export function teamMcpToken(token: string, agentId: string): string {
+  return createHmac("sha256", token).update("team-mcp:").update(agentId).digest("hex");
 }
