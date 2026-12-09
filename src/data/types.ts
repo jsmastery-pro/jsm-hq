@@ -31,7 +31,6 @@ export type AgentCli = "claude" | "codex" | "opencode";
 export const CLI_LABEL: Record<AgentCli, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode (experimental)" };
 
 /** CLIs that run only in a Docker Sandbox for now (Local mode isn't supported yet). */
-export const SANDBOX_ONLY_CLI: readonly AgentCli[] = ["opencode"];
 
 /** Parses an untrusted CLI name, falling back to Claude Code. */
 export function parseCli(v: unknown): AgentCli {
@@ -254,7 +253,7 @@ export interface RemoveAgentOptions {
 
 // ---------------------------------------------------------------- Setup
 
-export type SetupCheckId = "os" | "sbx" | "sbx-login" | "sbx-policy" | "tmux" | "gh" | "gh-remote" | "github-secret" | "claude" | "codex" | "openai-secret";
+export type SetupCheckId = "os" | "sbx" | "sbx-login" | "sbx-policy" | "tmux" | "gh" | "gh-remote" | "github-secret" | "claude" | "codex" | "openai-secret" | "opencode";
 export type SetupStatus = "ok" | "missing" | "unsupported" | "warning";
 
 export interface SetupFix {

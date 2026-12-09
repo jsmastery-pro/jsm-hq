@@ -120,6 +120,8 @@ export class Inbox {
         this.queues.set(agentId, [...items, ...(this.queues.get(agentId) ?? [])]);
         return;
       }
+      const agent = this.hub.cfg(agentId);
+      if (agent?.cli === "opencode" && agent.mode === "local") return; // Mini has its own draft-aware retry.
       // If the prompt didn't submit (Enter swallowed), press it once more.
       await new Promise((r) => setTimeout(r, SUBMIT_CHECK_MS));
       if ((this.lastSubmit.get(agentId) ?? 0) < typedAt && this.hub.status(agentId)?.state === "idle") {

@@ -26,6 +26,8 @@ jobs:
       - run: pnpm build
       - name: Session backends (fake agent)
         run: npx tsx scripts/session-backend-test.ts
+      - name: Agent adapter and OpenCode prompt delivery
+        run: npx tsx scripts/local-agent-test.ts
       - name: Agent clones (line endings)
         run: npx tsx scripts/workspace-test.ts
       - name: Stack detection (package.json)

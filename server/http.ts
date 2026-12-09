@@ -16,6 +16,7 @@ import type { Inbox } from "./inbox";
 import { handleMcp } from "./mcp";
 import type { Planner } from "./planner";
 import { log } from "./lib/log";
+import { agentSessionToken } from "./paths";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
@@ -65,11 +66,13 @@ export function startHttp(o: Options) {
 
     if (req.method === "POST" && url.pathname.startsWith("/hook/")) {
       const auth = req.headers.authorization ?? "";
-      if (!safeEqual(auth, `Bearer ${o.agentToken}`)) return send(res, 401, "unauthorized");
       const [, , agentId, event] = url.pathname.split("/");
       try {
+        const id = decodeURIComponent(agentId ?? "");
+        if (!safeEqual(auth, `Bearer ${o.agentToken}`) && !safeEqual(auth, `Bearer ${agentSessionToken(o.agentToken, id)}`))
+          return send(res, 401, "unauthorized");
         const body = await readBody(req);
-        const r = handleHook(o.hub, o.inbox, decodeURIComponent(agentId ?? ""), event ?? "", body ? JSON.parse(body) : {});
+        const r = handleHook(o.hub, o.inbox, id, event ?? "", body ? JSON.parse(body) : {});
         if (!r.ok) return send(res, 404, "");
         if (r.response) return send(res, 200, JSON.stringify(r.response), "application/json");
         res.writeHead(204);
@@ -79,11 +82,12 @@ export function startHttp(o: Options) {
       }
     }
 
-    // Team MCP: agent token + the agent's id (written into its MCP config by HQ).
+    // Team MCP supports per-agent credentials and the existing Claude/Codex token.
     if (url.pathname === "/mcp") {
       const auth = req.headers.authorization ?? "";
       const agentId = String(req.headers["x-hq-agent"] ?? "");
-      if (!safeEqual(auth, `Bearer ${o.agentToken}`) || !o.hub.cfg(agentId)) return send(res, 401, "unauthorized");
+      if (!o.hub.cfg(agentId) || !(safeEqual(auth, `Bearer ${o.agentToken}`) || safeEqual(auth, `Bearer ${agentSessionToken(o.agentToken, agentId)}`)))
+        return send(res, 401, "unauthorized");
       if (req.method === "GET" || req.method === "DELETE") return send(res, 405, "stateless server");
       try {
         const raw = await readBody(req, 1024 * 1024);

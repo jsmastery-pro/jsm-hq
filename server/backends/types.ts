@@ -7,6 +7,7 @@ export interface LaunchSpec {
   args: string[];
   /** Local mode only: an env file whose variables the agent gets. HQ never reads it. */
   envFile: string | null;
+  env?: Record<string, string>;
 }
 
 export interface TermSize {

@@ -44,6 +44,8 @@ git init -b main && echo "# HQ test" > README.md && git add . && git commit -m i
 npx @therealjsmastery/jsm-hq@latest
 ```
 
+To run experimental OpenCode locally, install OpenCode 2, connect a model provider, and choose **OpenCode** and **Local** under **Settings → Team**. HQ starts OpenCode Mini in a standalone process for its workspace. The HQ plugin reports turn events.
+
 ### Options
 
 ```

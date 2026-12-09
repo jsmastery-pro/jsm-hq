@@ -240,7 +240,7 @@ function SessionBar({ agent, status }: { agent: AgentConfig; status: AgentStatus
 function NotRunning({ agent, status }: { agent: AgentConfig; status: AgentStatus }) {
   const s = status.session;
   const setup = useOffice((st) => st.snap?.setup);
-  const blocked = agent.mode === "sandbox" ? !setup?.sandboxReady : !setup?.localReady;
+  const blocked = agent.mode === "sandbox" ? !setup?.sandboxReady : !setup?.checks.some((c) => c.id === "tmux" && c.status === "ok") || !setup?.checks.some((c) => c.id === agent.cli && c.status === "ok");
   return (
     <div className="grid h-full place-items-center bg-navy-2 p-6 text-center text-[#dfe6ff]">
       <div className="max-w-[380px]">

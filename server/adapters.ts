@@ -84,8 +84,8 @@ const codex: CliAdapter = {
 
 const opencode: CliAdapter = {
   // The model, Team MCP and role go in its project config; a plugin reports its state (see opencode.ts).
-  writeFiles: (dir, agent, cfg, token, extras = {}) => writeOpencodeFiles(dir, agent, cfg, token, extras),
-  launch: () => ({ sbxAgent: "opencode", args: [] }),
+  writeFiles: (dir, agent, cfg, _token, extras = {}) => writeOpencodeFiles(dir, agent, cfg, extras),
+  launch: (agent) => ({ sbxAgent: "opencode", args: agent.mode === "local" ? ["mini", "--standalone"] : [] }),
 };
 
 export const adapters: Record<AgentCli, CliAdapter> = { claude, codex, opencode };

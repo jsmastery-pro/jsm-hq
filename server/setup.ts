@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { arch, cpus, platform, release, totalmem } from "node:os";
 import type { AgentConfig, SetupCheck, SetupFix, SetupState } from "../src/data/types";
 import { usesTmux } from "./backends";
+import { resolveCommand } from "./backends/pty";
 import { parseCliJson, sandboxList } from "./lib/json";
 import { has, run } from "./lib/exec";
 import type { RepoInfo } from "./repo";
@@ -194,6 +195,21 @@ async function checkOpenAiSecret(sbxOk: boolean): Promise<Check> {
   return { ...base, status: "missing", detail: "Codex agents can't sign in until this is set. Opens your browser to sign in with ChatGPT.", fix: fix("sbx secret set openai --oauth", true, "https://docs.docker.com/ai/sandboxes/") };
 }
 
+async function checkOpenCode(): Promise<Check> {
+  const id = "opencode" as const;
+  const base = { id, label: "OpenCode CLI (Local mode)", neededFor: "local" as const };
+  const probe = await resolveCommand(id, ["--version"]).catch(() => ({ file: id, args: ["--version"] }));
+  const version = await run(probe.file, probe.args, { timeoutMs: 30_000 });
+  if (version.ok && (/^(?:opencode\s+)?v?(?:[2-9]|[1-9]\d+)\./i.test(version.stdout.trim())))
+    return { ...base, status: "ok", detail: version.stdout.trim(), fix: null };
+  return {
+    ...base,
+    status: "missing",
+    detail: "Install OpenCode 2 or later and connect a provider.",
+    fix: fix("npm install -g opencode-ai", false, "https://opencode.ai/docs/"),
+  };
+}
+
 /** `team` adds the Codex checks only when the team has Codex agents. */
 export async function runSetupChecks(repo: RepoInfo, team: AgentConfig[] = []): Promise<SetupState> {
   const brew = os === "darwin" && (await has("brew"));
@@ -205,12 +221,13 @@ export async function runSetupChecks(repo: RepoInfo, team: AgentConfig[] = []): 
   const codexAgents = team.filter((a) => a.cli === "codex");
   if (codexAgents.some((a) => a.mode === "sandbox")) checks.splice(5, 0, await checkOpenAiSecret(sbxOk));
   if (codexAgents.some((a) => a.mode === "local")) checks.push(await checkCodex());
+  if (team.some((a) => a.cli === "opencode" && a.mode === "local")) checks.push(await checkOpenCode());
   const ok = (c: SetupCheck) => c.status === "ok";
   return {
     machine: { cpus: cpus().length, memoryGb: Math.round(totalmem() / 1024 ** 3), persistentAgents: usesTmux() },
     checks,
     sandboxReady: osCheck.status !== "unsupported" && ok(sbx) && ok(login) && ok(policy) && ok(tmux),
-    localReady: ok(tmux) && ok(claude),
+    localReady: ok(tmux) && checks.some((c) => c.neededFor === "local" && c.id !== "tmux" && ok(c)),
     checkedAt: new Date().toISOString(),
   };
 }
